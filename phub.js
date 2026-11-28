@@ -1,10 +1,6 @@
 /*
  * phub.js — плагін Lampa: перегляд відео з PornHub (каталог, пошук, відтворення HLS).
  * Лише для повнолітніх. Код — чистий ES5, щоб працювати на ТВ Samsung з Tizen 3.0.
- *
- * Потрібен проксі (Cloudflare Worker із файлу phub_worker.js), бо браузер ТВ
- * не може напряму читати сторінки чужого сайту (CORS). Адресу проксі треба вписати
- * в Налаштування → PornHub → «Адреса проксі».
  */
 (function () {
   'use strict';
@@ -13,6 +9,7 @@
   window.__PHUB_PLUGIN__ = true;
 
   var HOST = 'https://www.pornhub.com';
+  var DEFAULT_PROXY = 'https://aged-scene-5d64.vovik13021987.workers.dev/?url=';
   var KEY_PROXY = 'phub_proxy';
   var KEY_STREAM = 'phub_stream_proxy';
   var COMPONENT = 'phub';
@@ -46,10 +43,12 @@
   }
 
   function proxify(url) {
-    var base = String(store(KEY_PROXY, '') || '').replace(/\s+/g, '');
-    if (!base) return '';
+    var base = String(store(KEY_PROXY, DEFAULT_PROXY) || DEFAULT_PROXY).replace(/\s+/g, '');
+    if (!base) base = DEFAULT_PROXY;
     if (base.indexOf('{url}') > -1) return base.replace('{url}', encodeURIComponent(url));
-    return base + encodeURIComponent(url);
+    if (base.indexOf('?url=') > -1 || base.indexOf('&url=') > -1) return base + encodeURIComponent(url);
+    var sep = base.indexOf('?') > -1 ? '&url=' : (base.charAt(base.length - 1) === '/' ? '?url=' : '/?url=');
+    return base + sep + encodeURIComponent(url);
   }
 
   function httpGet(url, ok, fail) {
@@ -71,7 +70,6 @@
 
   /* ───────────── розбір сторінок ───────────── */
 
-  // Запасний список категорій (за slug), якщо сторінку /categories розібрати не вдалося.
   var FALLBACK_CATS = ['amateur', 'anal', 'asian', 'babe', 'bbw', 'big-ass', 'big-dick', 'big-tits', 'blonde',
     'blowjob', 'brunette', 'creampie', 'cumshot', 'ebony', 'hardcore', 'hentai', 'interracial', 'japanese',
     'latina', 'lesbian', 'masturbation', 'mature', 'milf', 'pov', 'redhead', 'threesome', 'vintage'];
@@ -179,7 +177,6 @@
     return out;
   }
 
-  // Повертає текст JSON-об'єкта, що починається з першої «{» після позиції from.
   function extractJsonFrom(text, from) {
     var s = text.indexOf('{', from);
     if (s < 0) return null;
@@ -246,7 +243,6 @@
   }
 
   function startPlayer(item, list) {
-    // list: [{q:1080, url:'...'}] від найкращої до найгіршої
     var best = list[0];
     var quality = {};
     for (var i = 0; i < list.length; i++) {
@@ -535,8 +531,8 @@
       });
       Lampa.SettingsApi.addParam({
         component: COMPONENT,
-        param: { name: KEY_PROXY, type: 'input', placeholder: 'https://назва.workers.dev/?url=', values: '', default: '' },
-        field: { name: 'Адреса проксі', description: 'Адреса вашого Cloudflare Worker (файл phub_worker.js), разом із «?url=» в кінці' }
+        param: { name: KEY_PROXY, type: 'input', placeholder: DEFAULT_PROXY, values: DEFAULT_PROXY, default: DEFAULT_PROXY },
+        field: { name: 'Адреса проксі', description: 'Адреса вашого Cloudflare Worker (файл phub_worker.js)' }
       });
       Lampa.SettingsApi.addParam({
         component: COMPONENT,
