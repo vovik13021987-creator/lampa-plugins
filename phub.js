@@ -1,6 +1,9 @@
 /*
  * phub.js — плагін Lampa: перегляд відео з PornHub (каталог, пошук, відтворення HLS).
  * Лише для повнолітніх. Код — чистий ES5, щоб працювати на ТВ Samsung з Tizen 3.0.
+ *
+ * Працює через вбудований проксі (Cloudflare Worker із файлу phub_worker.js),
+ * бо браузер ТВ не може напряму читати сторінки чужого сайту (CORS).
  */
 (function () {
   'use strict';
@@ -9,9 +12,7 @@
   window.__PHUB_PLUGIN__ = true;
 
   var HOST = 'https://www.pornhub.com';
-  var DEFAULT_PROXY = 'https://aged-scene-5d64.vovik13021987.workers.dev/?url=';
-  var KEY_PROXY = 'phub_proxy';
-  var KEY_STREAM = 'phub_stream_proxy';
+  var PROXY = 'https://aged-scene-5d64.vovik13021987.workers.dev/?url=';
   var COMPONENT = 'phub';
 
   var SORTS = [
@@ -43,17 +44,11 @@
   }
 
   function proxify(url) {
-    var base = String(store(KEY_PROXY, DEFAULT_PROXY) || DEFAULT_PROXY).replace(/\s+/g, '');
-    if (!base) base = DEFAULT_PROXY;
-    if (base.indexOf('{url}') > -1) return base.replace('{url}', encodeURIComponent(url));
-    if (base.indexOf('?url=') > -1 || base.indexOf('&url=') > -1) return base + encodeURIComponent(url);
-    var sep = base.indexOf('?') > -1 ? '&url=' : (base.charAt(base.length - 1) === '/' ? '?url=' : '/?url=');
-    return base + sep + encodeURIComponent(url);
+    return PROXY + encodeURIComponent(url);
   }
 
   function httpGet(url, ok, fail) {
     var p = proxify(url);
-    if (!p) { fail('no_proxy'); return; }
     var x = new XMLHttpRequest();
     var done = false;
     function finish(fn, arg) { if (done) return; done = true; fn(arg); }
@@ -69,6 +64,29 @@
   }
 
   /* ───────────── розбір сторінок ───────────── */
+
+  // Запасний список категорій (за slug), якщо сторінку /categories розібрати не вдалося.
+  // Фільтр: ці відео й категорії не показуються. Слова шукаються в назві цілими словами;
+  // щоб додати своє — допишіть його в список.
+  var BLOCK_RE = new RegExp('(^|[^a-z0-9а-яіїєґё])(' + [
+    'gay', 'gays', 'gayporn', 'homosexual', 'bisexual', 'bi-?sexual',
+    'trans', 'transgender', 'transsexual', 'transexual', 'trans-?girls?', 'trans-?women', 'trans-?woman',
+    't-?girls?', 'tgirls?', 'shemales?', 'she-?males?', 'ladyboys?', 'lady-?boys?', 'tranny', 'trannies',
+    'femboys?', 'crossdress\\w*', 'sissy', 'sissies', 'futa', 'futanari',
+    'granny', 'grannies', 'grandma', 'grandmas', 'grandmother', 'grandmothers', 'gilfs?',
+    'old\\s+(?:woman|women|lady|ladies|mom|moms|mother|bitch|slut|whore|pussy)', 'oldies',
+    'гей', 'гея', 'геї', 'геїв', 'геев', 'гомосексуал[а-яіїєґё]*', 'транс', 'трансгендер[а-яіїєґё]*', 'трансик[а-яіїєґё]*',
+    'бабус[а-яіїєґё]*', 'бабушк[а-яіїєґё]*', 'бабк[а-яіїєґё]*', 'бабул[а-яіїєґё]*', 'старух[а-яіїєґё]*', 'стара\\s+баба', 'старі\\s+баби',
+    'шемейл[а-яіїєґё]*', 'шимейл[а-яіїєґё]*', 'леді-?бой[а-яіїєґё]*', 'фембой[а-яіїєґё]*', 'бісексуал[а-яіїєґё]*', 'бисексуал[а-яіїєґё]*'
+  ].join('|') + ')(?=$|[^a-z0-9а-яіїєґё])', 'i');
+
+  // Вік 60+ у назві: «65 years old», «70yo», «80 y.o.» тощо.
+  var AGE_RE = /(^|[^0-9])(6\d|7\d|8\d|9\d)\s*-?\s*(y\.?\s?o\.?|yo|yrs?|years?|year-old|р\.?|рок\w*|річн\w*|лет|літн\w*)(?=$|[^a-zа-яіїєґё])/i;
+
+  function isBlocked(text) {
+    text = String(text || '');
+    return BLOCK_RE.test(text) || AGE_RE.test(text);
+  }
 
   var FALLBACK_CATS = ['amateur', 'anal', 'asian', 'babe', 'bbw', 'big-ass', 'big-dick', 'big-tits', 'blonde',
     'blowjob', 'brunette', 'creampie', 'cumshot', 'ebony', 'hardcore', 'hentai', 'interracial', 'japanese',
@@ -111,6 +129,7 @@
         (img && img.getAttribute('alt')) || '');
       if (!title && type === 'slug') title = slugTitle(value);
       if (!title || title.length > 40) continue;
+      if (isBlocked(title) || isBlocked(String(value).replace(/-/g, ' '))) continue;
       seen[type + value] = true;
       out.push({ type: type, value: value, title: title });
     }
@@ -146,6 +165,7 @@
     var nodes = doc.querySelectorAll('li.pcVideoListItem, li.videoblock, li[data-video-vkey]');
     var seen = {};
     var out = [];
+    var raw = 0;
     for (var i = 0; i < nodes.length; i++) {
       var li = nodes[i];
       var a = li.querySelector('a[href*="viewkey="]');
@@ -154,6 +174,7 @@
       var key = li.getAttribute('data-video-vkey') || (m && m[1]);
       if (!key || seen[key]) continue;
       seen[key] = true;
+      raw++;
 
       var tEl = li.querySelector('span.title a') || li.querySelector('.title a');
       var title = (tEl && (tEl.getAttribute('title') || tEl.textContent)) || a.getAttribute('title') || '';
@@ -166,6 +187,8 @@
       }
       if (thumb.indexOf('data:') === 0) thumb = '';
 
+      if (isBlocked(title)) continue;
+
       var dEl = li.querySelector('.duration');
       out.push({
         key: key,
@@ -174,9 +197,11 @@
         duration: dEl ? trim(dEl.textContent) : ''
       });
     }
+    out.rawCount = raw;
     return out;
   }
 
+  // Повертає текст JSON-об'єкта, що починається з першої «{» після позиції from.
   function extractJsonFrom(text, from) {
     var s = text.indexOf('{', from);
     if (s < 0) return null;
@@ -232,17 +257,18 @@
   }
 
   if (window.__PHUB_TEST_MODE__) {
-    window.__PHUB_TEST__ = { extractJsonFrom: extractJsonFrom, parseFlashvars: parseFlashvars, pickStreams: pickStreams, listUrl: listUrl, parseCategories: parseCategories, proxify: proxify };
+    window.__PHUB_TEST__ = { extractJsonFrom: extractJsonFrom, parseFlashvars: parseFlashvars, pickStreams: pickStreams, listUrl: listUrl, parseCategories: parseCategories, isBlocked: isBlocked, proxify: proxify };
   }
 
   /* ───────────── відтворення ───────────── */
 
+  // Потоки йдуть через проксі: посилання на відео часто прив'язані до IP.
   function streamUrl(url) {
-    if (store(KEY_STREAM, 'on') === 'off') return url;
     return proxify(url);
   }
 
   function startPlayer(item, list) {
+    // list: [{q:1080, url:'...'}] від найкращої до найгіршої
     var best = list[0];
     var quality = {};
     for (var i = 0; i < list.length; i++) {
@@ -282,18 +308,11 @@
       }
       noty('PornHub: немає доступних потоків');
     }, function (err) {
-      noty(err === 'no_proxy' ? 'PornHub: спершу вкажіть адресу проксі в налаштуваннях' : 'PornHub: помилка (' + err + ')');
+      noty('PornHub: помилка (' + err + ')');
     });
   }
 
   /* ───────────── компонент (екран каталогу) ───────────── */
-
-  function openSettings() {
-    try {
-      Lampa.Controller.toggle('settings');
-      setTimeout(function () { Lampa.Settings.create(COMPONENT); }, 40);
-    } catch (e) { }
-  }
 
   function PhubComponent(object) {
     var self = this;
@@ -322,15 +341,19 @@
       return b;
     }
 
+    // Lampa задає висоту прокручуваного блоку через клас layer--wheight (scroll.minus()).
+    // Без цього блок росте за вміст і нижче екрана нічого не прокручується.
+    function fixLayer() {
+      try { Lampa.Layer.update(html); } catch (e) { }
+    }
+
     function refocus() {
       if (!active) return;
       try { Lampa.Controller.toggle('content'); } catch (e) { }
     }
 
-    function message(text, withSettings) {
-      var box = $('<div class="phub__msg"></div>').text(text);
-      if (withSettings) box.append($('<div class="simple-button selector"></div>').text('Відкрити налаштування').on('hover:enter', openSettings));
-      grid.append(box);
+    function message(text) {
+      grid.append($('<div class="phub__msg"></div>').text(text));
     }
 
     function buildHead() {
@@ -376,7 +399,6 @@
           onBack: function () { refocus(); }
         });
       }));
-      head.append(button('Налаштування', openSettings));
     }
 
     function addCards(list) {
@@ -412,6 +434,11 @@
         loading = false;
         var list = [];
         try { list = parseList(text); } catch (e) { }
+        if (!list.length && list.rawCount > 0 && page < 60) {
+          // усі відео сторінки відфільтровано — одразу беремо наступну
+          loadMore(first);
+          return;
+        }
         if (!list.length) {
           ended = true;
           if (first) message('Нічого не знайдено (або сайт повернув сторінку в іншому форматі).');
@@ -423,13 +450,12 @@
           self.activity.toggle();
           refocus();
         }
+        fixLayer();
       }, function (err) {
         loading = false;
         page--;
         if (first) {
-          message(err === 'no_proxy'
-            ? 'Вкажіть адресу проксі в Налаштування → PornHub.'
-            : 'Не вдалося завантажити список (' + err + ').', err === 'no_proxy');
+          message('Не вдалося завантажити список (' + err + ').');
           self.activity.loader(false);
           self.activity.toggle();
           refocus();
@@ -455,7 +481,12 @@
       buildHead();
       scroll.append(head);
       scroll.append(grid);
+      if (typeof scroll.minus === 'function') scroll.minus();
+      else html.addClass('phub--fixed');
+      // дотягнули до кінця (колесо, дотик, пульт) — вантажимо наступну сторінку
+      scroll.onEnd = function () { loadMore(false); };
       html.append(scroll.render());
+      fixLayer();
       loadMore(true);
       return self.render();
     };
@@ -483,6 +514,7 @@
         back: function () { Lampa.Activity.backward(); }
       });
       Lampa.Controller.toggle('content');
+      fixLayer();
     };
 
     this.pause = function () { active = false; };
@@ -503,11 +535,11 @@
     var st = document.createElement('style');
     st.id = 'phub-style';
     st.appendChild(document.createTextNode([
+      '.phub--fixed,.phub--fixed .scroll{height:100vh}',
       '.phub__head{display:flex;flex-wrap:wrap;padding:3.6em 1.5em 1em}',
       '.phub__head .simple-button{margin:0 .7em .5em 0}',
       '.phub__grid{display:flex;flex-wrap:wrap;padding:0 1em 2em}',
       '.phub__msg{width:100%;padding:2em 1.5em;font-size:1.1em;opacity:.85}',
-      '.phub__msg .simple-button{margin-top:1em;display:inline-block}',
       '.phub-card{width:25%;box-sizing:border-box;padding:0 .5em;margin-bottom:1.3em}',
       '.phub-card__view{position:relative;padding-bottom:56.25%;background:#222;border-radius:.6em;overflow:hidden;transition:transform .15s}',
       '.phub-card__img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}',
@@ -517,29 +549,6 @@
       '@media (max-width:900px){.phub-card{width:50%}}'
     ].join('\n')));
     (document.head || document.documentElement).appendChild(st);
-  }
-
-  function registerSettings() {
-    if (!Lampa.SettingsApi || window.__PHUB_SETTINGS__) return;
-    window.__PHUB_SETTINGS__ = true;
-    try {
-      Lampa.Template.add('settings_' + COMPONENT, '<div></div>');
-      Lampa.SettingsApi.addComponent({
-        component: COMPONENT,
-        name: 'PornHub',
-        icon: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8.5L16 12L10 15.5Z" fill="currentColor"/></svg>'
-      });
-      Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: { name: KEY_PROXY, type: 'input', placeholder: DEFAULT_PROXY, values: DEFAULT_PROXY, default: DEFAULT_PROXY },
-        field: { name: 'Адреса проксі', description: 'Адреса вашого Cloudflare Worker (файл phub_worker.js)' }
-      });
-      Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: { name: KEY_STREAM, type: 'select', values: { on: 'Через проксі', off: 'Напряму' }, default: 'on' },
-        field: { name: 'Відео', description: 'Якщо відео не стартує — залиште «Через проксі»; посилання на потоки часто прив\u2019язані до IP' }
-      });
-    } catch (e) { }
   }
 
   function openMain() {
@@ -561,7 +570,6 @@
     try {
       Lampa.Component.add(COMPONENT, PhubComponent);
       injectStyle();
-      registerSettings();
       addMenuItem();
     } catch (e) {
       noty('PornHub: помилка запуску плагіна — ' + (e && e.message));
