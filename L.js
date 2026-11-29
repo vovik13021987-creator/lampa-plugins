@@ -1,85 +1,128 @@
 (function () {
     'use strict';
 
-    if (window.multi_balancer_plugin_loaded) return;
-    window.multi_balancer_plugin_loaded = true;
+    if (window.lampa_multi_balancer_v2) return;
+    window.lampa_multi_balancer_v2 = true;
 
-    // Список 20 популярних джерел та збірок балансерів для Lampa
     var SOURCES = [
-        { id: 'online_mod', name: 'Online Mod (HDRezka, Filmix, Kinobase, Lumex)', url: 'https://nb557.github.io/plugins/online_mod.js', active: true },
-        { id: 'modss', name: 'Modss / Lampa Stream (Мульти-балансер)', url: 'http://lampa.stream/modss', active: true },
-        { id: 'bwa_prestige', name: 'BWA Prestige (Collaps, HDVB, Alloha, Kinotochka)', url: 'https://bwa.to/plugins/prestige.js', active: true },
-        { id: 'bwa_rc', name: 'BWA RC (Резервна гілка балансерів)', url: 'https://bwa.to/rc', active: false },
-        { id: 'showy', name: 'Showy (Онлайн балансер)', url: 'http://showy.online/m.js', active: true },
-        { id: 'skaz_onlines', name: 'Skaz Onlines (Збірка балансерів)', url: 'http://skaz.tv/onlines.js', active: false },
-        { id: 'skaz_vcdn', name: 'Skaz VCDN (VideoCDN потоки)', url: 'http://skaz.tv/vcdn.js', active: false },
-        { id: 'smotret24', name: 'Smotret24 (FullHD без реєстрації)', url: 'http://smotret24.ru/online.js', active: true },
-        { id: 'kinobase', name: 'Kinobase / Kinoplay', url: 'https://kinoplay.top/online.js', active: false },
-        { id: 'rezka_direct', name: 'HDRezka Direct Mod', url: 'https://lampaplugins.github.io/store/rezka.js', active: false },
-        { id: 'filmix_mod', name: 'Filmix Mod', url: 'https://lampaplugins.github.io/store/filmix.js', active: false },
-        { id: 'collaps_mod', name: 'Collaps / Kodik', url: 'https://bwa.to/plugins/collaps.js', active: false },
-        { id: 'lumex_mod', name: 'Lumex / VideoCDN', url: 'https://bwa.to/plugins/lumex.js', active: false },
-        { id: 'tsarea', name: 'TSArea Online (Збірка джерел)', url: 'http://tsarea.tv/online.js', active: false },
-        { id: 'lampa_mx', name: 'Lampa MX Online', url: 'http://lampa.mx/online.js', active: false },
-        { id: 'cub_online', name: 'CUB Online Stream', url: 'http://cub.red/plugin/online', active: false },
-        { id: 'free_online', name: 'Free Online Pack (Збірний)', url: 'https://amikdn.github.io/online.js', active: false },
-        { id: 'uakino', name: 'UAKino / Eneyida (Українські джерела)', url: 'https://bwa.to/plugins/ua.js', active: true },
-        { id: 'anime_pack', name: 'Kodik / Anilibria (Аніме та серіали)', url: 'https://bwa.to/plugins/anime.js', active: false },
-        { id: 'reserve_pack', name: 'Резервний мульти-балансер', url: 'https://bdvburik.github.io/online.js', active: false }
+        {
+            id: 'online_mod',
+            name: 'Online Mod (HDRezka, Filmix, Kinobase, Lumex, Collaps)',
+            url: 'https://nb557.github.io/plugins/online_mod.js',
+            active: true
+        },
+        {
+            id: 'bwa_prestige',
+            name: 'BWA Prestige (Collaps, HDVB, Alloha, Kinotochka)',
+            url: 'https://bwa.to/plugins/prestige.js',
+            active: false
+        },
+        {
+            id: 'bwa_ua',
+            name: 'BWA UA (Українські джерела)',
+            url: 'https://bwa.to/plugins/ua.js',
+            active: false
+        },
+        {
+            id: 'modss',
+            name: 'Modss / Lampa Stream',
+            url: 'https://lampa.stream/modss',
+            active: false
+        },
+        {
+            id: 'showy',
+            name: 'Showy Online',
+            url: 'https://showy.online/m.js',
+            active: false
+        },
+        {
+            id: 'amikdn',
+            name: 'Amikdn Online Pack',
+            url: 'https://amikdn.github.io/online.js',
+            active: false
+        },
+        {
+            id: 'bdvburik',
+            name: 'Bdvburik Online',
+            url: 'https://bdvburik.github.io/online.js',
+            active: false
+        }
     ];
 
-    function getStorageKey(id) {
-        return 'mb_source_' + id;
+    function storageKey(id) {
+        return 'mb2_src_' + id;
     }
 
-    function isSourceEnabled(source) {
-        var val = Lampa.Storage.get(getStorageKey(source.id), null);
-        if (val === null) return source.active;
-        return val === true || val === 'true';
+    function isEnabled(src) {
+        try {
+            if (window.Lampa && Lampa.Storage) {
+                var val = Lampa.Storage.get(storageKey(src.id), null);
+                if (val !== null && val !== undefined) {
+                    return val === true || val === 'true';
+                }
+            }
+        } catch (e) {}
+        return !!src.active;
     }
 
-    // Завантаження активних джерел
-    function loadActiveSources() {
-        var urlsToLoad = [];
-        SOURCES.forEach(function (src) {
-            if (isSourceEnabled(src)) {
-                urlsToLoad.push(src.url);
+    function loadScript(url) {
+        return new Promise(function (resolve) {
+            try {
+                if (document.querySelector('script[data-mb2="' + url + '"]')) {
+                    resolve();
+                    return;
+                }
+                var script = document.createElement('script');
+                script.src = url;
+                script.async = true;
+                script.setAttribute('data-mb2', url);
+                script.onload = function () { resolve(); };
+                script.onerror = function () {
+                    console.warn('MB2: помилка завантаження ' + url);
+                    resolve();
+                };
+                (document.head || document.documentElement).appendChild(script);
+            } catch (e) {
+                resolve();
             }
         });
+    }
 
-        if (urlsToLoad.length > 0 && Lampa.Utils && Lampa.Utils.putScriptAsync) {
-            Lampa.Utils.putScriptAsync(urlsToLoad, function () {
-                console.log('MultiBalancer: завантажено джерел — ' + urlsToLoad.length);
+    function loadSources() {
+        var activeUrls = SOURCES.filter(isEnabled).map(function (s) { return s.url; });
+        if (!activeUrls.length) return;
+
+        if (window.Lampa && Lampa.Utils && typeof Lampa.Utils.putScriptAsync === 'function') {
+            Lampa.Utils.putScriptAsync(activeUrls, function () {
+                console.log('MB2: завантажено джерел:', activeUrls.length);
             });
+        } else {
+            activeUrls.reduce(function (p, url) {
+                return p.then(function () { return loadScript(url); });
+            }, Promise.resolve());
         }
     }
 
-    // Додавання меню в Налаштування Lampa
-    function addSettings() {
-        if (!Lampa.SettingsApi) return;
+    function registerSettings() {
+        if (!window.Lampa || !Lampa.SettingsApi) return;
 
         Lampa.SettingsApi.addComponent({
-            component: 'multi_balancer',
-            name: 'Топ-20 Балансерів',
+            component: 'mb2_settings',
+            name: 'Онлайн Балансери',
             icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>'
         });
 
         Lampa.SettingsApi.addParam({
-            component: 'multi_balancer',
-            param: {
-                name: 'mb_info',
-                type: 'title'
-            },
-            field: {
-                name: 'Увімкніть потрібні джерела (перезапустіть Lampa після змін)'
-            }
+            component: 'mb2_settings',
+            param: { name: 'mb2_hint', type: 'title' },
+            field: { name: 'Вмикайте 1–2 плагіни одночасно (після зміни перезапустіть Lampa)' }
         });
 
         SOURCES.forEach(function (src) {
             Lampa.SettingsApi.addParam({
-                component: 'multi_balancer',
+                component: 'mb2_settings',
                 param: {
-                    name: getStorageKey(src.id),
+                    name: storageKey(src.id),
                     type: 'trigger',
                     default: src.active
                 },
@@ -91,16 +134,16 @@
         });
     }
 
-    function init() {
-        addSettings();
-        loadActiveSources();
+    function boot() {
+        registerSettings();
+        loadSources();
     }
 
     if (window.appready) {
-        init();
-    } else {
+        boot();
+    } else if (window.Lampa && Lampa.Listener) {
         Lampa.Listener.follow('app', function (e) {
-            if (e.type === 'ready') init();
+            if (e.type === 'ready') boot();
         });
     }
 })();
