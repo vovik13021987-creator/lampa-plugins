@@ -375,8 +375,58 @@
     return pick(list, 'mp4', 720) || pick(list, 'mp4', 99999) || pick(list, 'hls', 720) || pick(list, 'hls', 99999) || list[0];
   }
 
-  function startPlayer(item, list) {
-    var best = chooseDefault(list);
+  // Порядок спроб: mp4 до 720p, mp4 вище, HLS до 720p, HLS вище.
+  function orderStreams(list) {
+    function group(kind, low) {
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s.kind !== kind) continue;
+        if (low ? s.q <= 720 : s.q > 720) out.push(s);
+      }
+      out.sort(function (a, b) { return low ? b.q - a.q : a.q - b.q; });
+      return out;
+    }
+    return group('mp4', true).concat(group('mp4', false), group('hls', true), group('hls', false));
+  }
+
+  function streamLabel(s) {
+    return (s.q ? s.q + 'p' : 'Auto') + (s.kind === 'hls' ? ' HLS' : ' mp4');
+  }
+
+  // Перевіряємо потік до запуску плеєра: плейлист HLS має відкритися й починатися з #EXTM3U,
+  // для mp4 достатньо отримати успішні заголовки відповіді.
+  function probe(stream, cb) {
+    var x = new XMLHttpRequest();
+    var done = false;
+    function fin(ok, info) {
+      if (done) return;
+      done = true;
+      try { x.abort(); } catch (e) { }
+      cb(ok, info);
+    }
+    x.open('GET', playUrl(stream.url), true);
+    x.timeout = 20000;
+    x.onreadystatechange = function () {
+      if (done) return;
+      if (stream.kind === 'hls') {
+        if (x.readyState !== 4) return;
+        if (x.status >= 200 && x.status < 300) {
+          if (/#EXTM3U/.test(x.responseText)) fin(true, 'ok');
+          else fin(false, 'не плейлист');
+        } else fin(false, x.status ? 'HTTP ' + x.status : 'мережа');
+      } else {
+        if (x.readyState < 2) return;
+        if (x.status >= 200 && x.status < 300) fin(true, 'ok');
+        else if (x.status) fin(false, 'HTTP ' + x.status);
+        else if (x.readyState === 4) fin(false, 'мережа');
+      }
+    };
+    x.ontimeout = function () { fin(false, 'timeout'); };
+    x.send();
+  }
+
+  function buildQuality(list) {
     var sorted = list.slice().sort(function (a, b) { return b.q - a.q; });
     var quality = {};
     for (var i = 0; i < sorted.length; i++) {
@@ -384,11 +434,38 @@
       if (quality[label]) label += ' ' + (i + 1);
       quality[label] = playUrl(sorted[i].url);
     }
-    try {
-      Lampa.Player.play({ url: playUrl(best.url), title: item.title || MENU_TITLE, quality: quality });
-    } catch (e) {
-      noty('Не вдалося запустити плеєр (' + (e && e.message) + ')');
+    return quality;
+  }
+
+  function startPlayer(item, list) {
+    var candidates = orderStreams(list);
+    if (!candidates.length) candidates = list.slice();
+    var maxTries = Math.min(candidates.length, 4);
+    var lastInfo = '';
+
+    function launch(stream) {
+      try {
+        Lampa.Player.play({ url: playUrl(stream.url), title: item.title || MENU_TITLE, quality: buildQuality(list) });
+      } catch (e) {
+        noty('Не вдалося запустити плеєр (' + (e && e.message) + ')');
+      }
     }
+
+    function attempt(i) {
+      if (i >= maxTries) {
+        noty('Відео не відкрилося (' + lastInfo + '). Імовірно, сайт не віддає потік через проксі.');
+        return;
+      }
+      var stream = candidates[i];
+      probe(stream, function (ok, info) {
+        if (ok) { launch(stream); return; }
+        lastInfo = streamLabel(stream) + ': ' + info;
+        if (i + 1 < maxTries) noty('Потік ' + lastInfo + ', пробую інший…');
+        attempt(i + 1);
+      });
+    }
+
+    attempt(0);
   }
 
   function playItem(item) {
@@ -401,7 +478,7 @@
 
   if (window.__PHUB_TEST_MODE__) {
     window.__PHUB_TEST__ = {
-      isBlocked: isBlocked, accept: accept, parseDuration: parseDuration, playUrl: playUrl, proxify: proxify,
+      isBlocked: isBlocked, accept: accept, parseDuration: parseDuration, playUrl: playUrl, proxify: proxify, startPlayer: startPlayer, orderStreams: orderStreams,
       parseFlashvars: parseFlashvars, pickStreams: pickStreams, chooseDefault: chooseDefault,
       SOURCES: SOURCES, extractJsonFrom: extractJsonFrom
     };
