@@ -11,7 +11,8 @@
   if (window.__PHUB_PLUGIN__) return;
   window.__PHUB_PLUGIN__ = true;
 
-  var PROXY = 'https://aged-scene-5d64.vovik13021987.workers.dev/?url=';
+  var PROXY_BASE = 'https://aged-scene-5d64.vovik13021987.workers.dev';
+  var PROXY = PROXY_BASE + '/?url=';
   var COMPONENT = 'phub';
   var MENU_TITLE = 'PornHub';
   var MIN_SECONDS = 300;          // відео коротше 5 хв не показуються
@@ -50,8 +51,11 @@
   }
 
   // Відео завжди йде через проксі (напряму посилання на потоки не відтворюються).
+  // У шляху проксі лишаємо розширення (.m3u8 / .mp4), щоб плеєр ТВ правильно визначив формат.
   function playUrl(url) {
-    return proxify(url);
+    var m = /^https?:\/\/[^\/?#]+([^?#]*)/i.exec(url);
+    var ext = m && /\.(m3u8|mp4)$/i.exec(m[1]);
+    return PROXY_BASE + '/media' + (ext ? ext[0].toLowerCase() : '') + '?url=' + encodeURIComponent(url);
   }
 
   function httpGet(url, ok, fail) {
@@ -397,7 +401,7 @@
 
   if (window.__PHUB_TEST_MODE__) {
     window.__PHUB_TEST__ = {
-      isBlocked: isBlocked, accept: accept, parseDuration: parseDuration,
+      isBlocked: isBlocked, accept: accept, parseDuration: parseDuration, playUrl: playUrl, proxify: proxify,
       parseFlashvars: parseFlashvars, pickStreams: pickStreams, chooseDefault: chooseDefault,
       SOURCES: SOURCES, extractJsonFrom: extractJsonFrom
     };
