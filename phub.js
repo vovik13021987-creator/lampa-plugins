@@ -1,3 +1,10 @@
+/*
+ * phub.js — плагін Lampa: каталог відео PornHub (категорії, пошук, сортування, відтворення).
+ * Для повнолітніх. Код — чистий ES5, щоб працювати на ТВ Samsung з Tizen 3.0.
+ *
+ * Сторінки сайтів читаються через ваш Cloudflare Worker (phub_worker.js), бо браузер ТВ
+ * не може напряму читати чужі сайти (CORS).
+ */
 (function () {
   'use strict';
 
@@ -5,13 +12,22 @@
   window.__PHUB_PLUGIN__ = true;
 
   var PROXY = 'https://aged-scene-5d64.vovik13021987.workers.dev/?url=';
-  var HOST = 'https://www.pornhub.com';
   var COMPONENT = 'phub';
   var MENU_TITLE = 'PornHub';
-  var MIN_SECONDS = 300;
+  var MIN_SECONDS = 300;          // відео коротше 5 хв не показуються
+
+  /* ───────────── допоміжне ───────────── */
+
+  function store(key, def) {
+    try { return Lampa.Storage.get(key, def); } catch (e) { return def; }
+  }
+
+  function save(key, value) {
+    try { Lampa.Storage.set(key, value); } catch (e) { }
+  }
 
   function noty(text) {
-    try { Lampa.Noty.show(text); } catch (e) {}
+    try { Lampa.Noty.show(text); } catch (e) { }
   }
 
   function trim(s) {
@@ -22,16 +38,20 @@
     return encodeURIComponent(q).replace(/%20/g, '+');
   }
 
-  function fixUrl(u) {
+  function absUrl(u, host) {
     u = String(u || '');
-    if (!u) return '';
     if (u.indexOf('//') === 0) return 'https:' + u;
-    if (u.charAt(0) === '/') return HOST + u;
+    if (u.charAt(0) === '/') return host + u;
     return u;
   }
 
   function proxify(url) {
     return PROXY + encodeURIComponent(url);
+  }
+
+  // Відео завжди йде через проксі (напряму посилання на потоки не відтворюються).
+  function playUrl(url) {
+    return proxify(url);
   }
 
   function httpGet(url, ok, fail) {
@@ -46,10 +66,10 @@
       else finish(fail, 'HTTP ' + x.status);
     };
     x.ontimeout = function () { finish(fail, 'timeout'); };
-    x.onerror = function () { finish(fail, 'network error'); };
     x.send();
   }
 
+  // «12:34», «1:02:03», «12 min», «1 h 5 min», «45 sec» -> секунди
   function parseDuration(t) {
     t = String(t || '').toLowerCase();
     var m = /(\d+):(\d+)(?::(\d+))?/.exec(t);
@@ -62,17 +82,26 @@
     return (h ? (+h[1]) * 3600 : 0) + (mi ? (+mi[1]) * 60 : 0) + (se ? (+se[1]) : 0);
   }
 
+  /* ───────────── фільтри ───────────── */
+
+  // Ці відео й категорії не показуються. Слова шукаються в назві цілими словами;
+  // щоб додати своє — допишіть його в список.
   var BLOCK_WORDS = [
+    // транс / гей
     'gay', 'gays', 'gayporn', 'homosexual', 'bisexual', 'bi-?sexual',
     'trans', 'transgender', 'transsexual', 'transexual', 'trans-?girls?', 'trans-?women', 'trans-?woman',
     't-?girls?', 'tgirls?', 'shemales?', 'she-?males?', 'ladyboys?', 'lady-?boys?', 'tranny', 'trannies',
     'femboys?', 'crossdress\\w*', 'sissy', 'sissies', 'futa', 'futanari',
+    // старші жінки
     'granny', 'grannies', 'grandma', 'grandmas', 'grandmother', 'grandmothers', 'gilfs?',
     'old\\s+(?:woman|women|lady|ladies|mom|moms|mother|bitch|slut|whore|pussy)', 'oldies',
+    // азіатські
     'asian', 'asians', 'asia', 'japanese', 'japan', 'chinese', 'china', 'korean', 'korea', 'thai', 'thailand',
     'filipina', 'filipino', 'vietnamese', 'indonesian', 'oriental', 'jav', 'geisha',
+    // VR / 360 / 3D
     'vr', 'vr[a-z0-9]+', '[a-z0-9]+vr', '360', '3d', 'sbs', 'side-?by-?side', 'virtual\\s+reality',
     'oculus', 'gear-?vr', 'cardboard', 'fisheye', '(?:180|360)\\s*(?:°|deg\\w*)', 'sexlikereal',
+    // кирилиця
     'гей', 'гея', 'геї', 'геїв', 'геев', 'гомосексуал[а-яіїєґё]*', 'транс', 'трансгендер[а-яіїєґё]*',
     'трансик[а-яіїєґё]*', 'бабус[а-яіїєґё]*', 'бабушк[а-яіїєґё]*', 'бабк[а-яіїєґё]*', 'бабул[а-яіїєґё]*',
     'старух[а-яіїєґё]*', 'стара\\s+баба', 'старі\\s+баби', 'шемейл[а-яіїєґё]*', 'шимейл[а-яіїєґё]*',
@@ -83,6 +112,8 @@
   ];
 
   var BLOCK_RE = new RegExp('(^|[^a-z0-9а-яіїєґё])(' + BLOCK_WORDS.join('|') + ')(?=$|[^a-z0-9а-яіїєґё])', 'i');
+
+  // Вік 60+ у назві: «65 years old», «70yo», «80 y.o.» тощо.
   var AGE_RE = /(^|[^0-9])(6\d|7\d|8\d|9\d)\s*-?\s*(y\.?\s?o\.?|yo|yrs?|years?|year-old|р\.?|рок\w*|річн\w*|лет|літн\w*)(?=$|[^a-zа-яіїєґё])/i;
 
   function isBlocked(text) {
@@ -90,11 +121,14 @@
     return BLOCK_RE.test(text) || AGE_RE.test(text);
   }
 
+  // true — відео показуємо
   function accept(title, seconds) {
     if (isBlocked(title)) return false;
     if (seconds > 0 && seconds < MIN_SECONDS) return false;
     return true;
   }
+
+  /* ───────────── категорії ───────────── */
 
   var FALLBACK_CATS = ['amateur', 'anal', 'babe', 'bbw', 'big-ass', 'big-dick', 'big-tits', 'blonde',
     'blowjob', 'brunette', 'creampie', 'cumshot', 'ebony', 'hardcore', 'hentai', 'interracial',
@@ -105,9 +139,17 @@
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
 
+  function searchTerm(st) {
+    if (st.query) return st.query;
+    if (st.cat && st.cat.type === 'q') return st.cat.value;
+    return '';
+  }
+
   function newDoc(html) {
     return new DOMParser().parseFromString(html, 'text/html');
   }
+
+  /* ───────────── джерело: PornHub ───────────── */
 
   function extractJsonFrom(text, from) {
     var s = text.indexOf('{', from);
@@ -140,55 +182,37 @@
       try {
         var fv = JSON.parse(raw);
         if (fv && fv.mediaDefinitions) return fv;
-      } catch (e) {}
+      } catch (e) { }
     }
     return null;
   }
 
-  function normalizeQuality(qVal) {
-    if (Object.prototype.toString.call(qVal) === '[object Array]') {
-      var best = 0;
-      for (var i = 0; i < qVal.length; i++) {
-        var n = parseInt(qVal[i], 10);
-        if (!isNaN(n) && n > best) best = n;
-      }
-      return best;
-    }
-    var p = parseInt(qVal, 10);
-    return isNaN(p) ? 0 : p;
-  }
-
-  function pickStreams(fv) {
+  function pickStreams(fv, host) {
     var defs = (fv && fv.mediaDefinitions) || [];
     var hls = [];
-    var mp4api = [];
-    var directMp4 = [];
+    var mp4api = '';
     for (var i = 0; i < defs.length; i++) {
       var d = defs[i];
       if (!d || !d.videoUrl) continue;
-      var u = fixUrl(d.videoUrl);
-      var q = normalizeQuality(d.quality);
       if (d.format === 'hls') {
-        hls.push({ q: q, url: u, kind: 'hls' });
+        var q = parseInt(d.quality, 10);
+        hls.push({ q: isNaN(q) ? 0 : q, url: absUrl(d.videoUrl, host), kind: 'hls' });
       } else if (d.format === 'mp4') {
-        if (u.indexOf('.mp4') !== -1 && u.indexOf('get_media') === -1) {
-          directMp4.push({ q: q, url: u, kind: 'mp4' });
-        } else {
-          mp4api.push({ q: q, url: u, kind: 'mp4' });
-        }
+        mp4api = absUrl(d.videoUrl, host);
       }
     }
     hls.sort(function (a, b) { return b.q - a.q; });
-    return { hls: hls, mp4api: mp4api, directMp4: directMp4 };
+    return { hls: hls, mp4api: mp4api };
   }
 
+  var PH_FALLBACK_SLUGS = FALLBACK_CATS;
   var phCats = null;
 
   function phFallbackCats() {
     var out = [];
-    for (var i = 0; i < FALLBACK_CATS.length; i++) {
-      if (isBlocked(FALLBACK_CATS[i].replace(/-/g, ' '))) continue;
-      out.push({ type: 'slug', value: FALLBACK_CATS[i], title: slugTitle(FALLBACK_CATS[i]) });
+    for (var i = 0; i < PH_FALLBACK_SLUGS.length; i++) {
+      if (isBlocked(PH_FALLBACK_SLUGS[i].replace(/-/g, ' '))) continue;
+      out.push({ type: 'slug', value: PH_FALLBACK_SLUGS[i], title: slugTitle(PH_FALLBACK_SLUGS[i]) });
     }
     return out;
   }
@@ -223,113 +247,116 @@
     return out;
   }
 
-  var SORTS = [
-    { value: 'cm', title: 'Нове' },
-    { value: 'mv', title: 'Найбільш переглядані' },
-    { value: 'tr', title: 'Найкраще оцінені' },
-    { value: 'ht', title: 'Гаряче зараз' }
-  ];
+  var PH = {
+    id: 'ph',
+    title: 'PornHub',
+    host: 'https://www.pornhub.com',
+    sorts: [
+      { value: 'cm', title: 'Нове' },
+      { value: 'mv', title: 'Найбільш переглядані' },
+      { value: 'tr', title: 'Найкраще оцінені' },
+      { value: 'ht', title: 'Гаряче зараз' }
+    ],
 
-  function listUrl(st) {
-    if (st.query) return HOST + '/video/search?search=' + enc(st.query) + '&page=' + st.page;
-    if (st.cat) {
-      var base = st.cat.type === 'slug'
-        ? HOST + '/categories/' + st.cat.value + '?o=' + st.sort
-        : HOST + '/video?c=' + st.cat.value + '&o=' + st.sort;
-      return base + '&page=' + st.page;
+    listUrl: function (st) {
+      var h = this.host;
+      var term = searchTerm(st);
+      if (term) return h + '/video/search?search=' + enc(term) + '&page=' + st.page;
+      if (st.cat) {
+        var base = st.cat.type === 'slug'
+          ? h + '/categories/' + st.cat.value + '?o=' + st.sort
+          : h + '/video?c=' + st.cat.value + '&o=' + st.sort;
+        return base + '&page=' + st.page;
+      }
+      return h + '/video?o=' + st.sort + '&page=' + st.page;
+    },
+
+    parseList: function (html) {
+      var host = this.host;
+      var doc = newDoc(html);
+      var nodes = doc.querySelectorAll('li.pcVideoListItem, li.videoblock, li[data-video-vkey]');
+      var seen = {};
+      var out = [];
+      var raw = 0;
+      for (var i = 0; i < nodes.length; i++) {
+        var li = nodes[i];
+        var a = li.querySelector('a[href*="viewkey="]');
+        if (!a) continue;
+        var m = /viewkey=([A-Za-z0-9]+)/.exec(a.getAttribute('href') || '');
+        var key = li.getAttribute('data-video-vkey') || (m && m[1]);
+        if (!key || seen[key]) continue;
+        seen[key] = true;
+        raw++;
+
+        var tEl = li.querySelector('span.title a') || li.querySelector('.title a');
+        var title = trim((tEl && (tEl.getAttribute('title') || tEl.textContent)) || a.getAttribute('title') || '');
+
+        var dEl = li.querySelector('.duration');
+        var dur = dEl ? trim(dEl.textContent) : '';
+        var seconds = parseDuration(dur);
+        if (!accept(title, seconds)) continue;
+
+        var img = li.querySelector('img');
+        var thumb = '';
+        if (img) {
+          thumb = img.getAttribute('data-mediumthumb') || img.getAttribute('data-thumb_url') ||
+            img.getAttribute('data-src') || img.getAttribute('src') || '';
+        }
+        if (thumb.indexOf('data:') === 0) thumb = '';
+
+        out.push({ key: key, title: title, thumb: absUrl(thumb, host), duration: dur });
+      }
+      out.rawCount = raw;
+      return out;
+    },
+
+    categories: function (cb) {
+      if (phCats) { cb(phCats); return; }
+      httpGet(this.host + '/categories', function (text) {
+        var list = [];
+        try { list = phParseCategories(text); } catch (e) { }
+        phCats = list.length >= 5 ? list : phFallbackCats();
+        cb(phCats);
+      }, function () { cb(phFallbackCats()); });
+    },
+
+    resolve: function (item, cb) {
+      var host = this.host;
+      httpGet(host + '/view_video.php?viewkey=' + encodeURIComponent(item.key), function (html) {
+        var fv = parseFlashvars(html);
+        if (!fv) { cb('на сторінці немає даних відео (змінився формат сайту або вхід заблоковано)'); return; }
+        var s = pickStreams(fv, host);
+        function done(mp4) {
+          var all = mp4.concat(s.hls);
+          if (all.length) cb(null, all);
+          else cb('немає доступних потоків');
+        }
+        if (!s.mp4api) { done([]); return; }
+        httpGet(s.mp4api, function (json) {
+          var arr = [];
+          try { arr = JSON.parse(json); } catch (e) { }
+          var mp4 = [];
+          for (var i = 0; i < arr.length; i++) {
+            if (arr[i] && arr[i].videoUrl) {
+              var q = parseInt(arr[i].quality, 10);
+              mp4.push({ q: isNaN(q) ? 0 : q, url: absUrl(arr[i].videoUrl, host), kind: 'mp4' });
+            }
+          }
+          done(mp4);
+        }, function () { done([]); });
+      }, function (err) { cb(err); });
     }
-    return HOST + '/video?o=' + st.sort + '&page=' + st.page;
+  };
+
+  var SOURCES = { ph: PH };
+
+  function loadCategories(src, cb) {
+    src.categories(cb);
   }
 
-  function parseList(html) {
-    var doc = newDoc(html);
-    var nodes = doc.querySelectorAll('li.pcVideoListItem, li.videoblock, li[data-video-vkey], div.videoBox');
-    var seen = {};
-    var out = [];
-    var raw = 0;
-    for (var i = 0; i < nodes.length; i++) {
-      var li = nodes[i];
-      var a = li.querySelector('a[href*="viewkey="]');
-      if (!a) continue;
-      var m = /viewkey=([A-Za-z0-9]+)/.exec(a.getAttribute('href') || '');
-      var key = li.getAttribute('data-video-vkey') || li.getAttribute('data-vkey') || (m && m[1]);
-      if (!key || seen[key]) continue;
-      seen[key] = true;
-      raw++;
+  /* ───────────── відтворення ───────────── */
 
-      var tEl = li.querySelector('span.title a') || li.querySelector('.title a') || a;
-      var title = trim((tEl && (tEl.getAttribute('title') || tEl.textContent)) || a.getAttribute('title') || '');
-
-      var dEl = li.querySelector('.duration');
-      var dur = dEl ? trim(dEl.textContent) : '';
-      var seconds = parseDuration(dur);
-      if (!accept(title, seconds)) continue;
-
-      var img = li.querySelector('img');
-      var thumb = '';
-      if (img) {
-        thumb = img.getAttribute('data-mediumthumb') || img.getAttribute('data-thumb_url') ||
-          img.getAttribute('data-src') || img.getAttribute('src') || '';
-      }
-      if (thumb.indexOf('data:') === 0) thumb = '';
-
-      out.push({ key: key, title: title, thumb: fixUrl(thumb), duration: dur });
-    }
-    out.rawCount = raw;
-    return out;
-  }
-
-  function loadCategories(cb) {
-    if (phCats) { cb(phCats); return; }
-    httpGet(HOST + '/categories', function (text) {
-      var list = [];
-      try { list = phParseCategories(text); } catch (e) {}
-      phCats = list.length >= 5 ? list : phFallbackCats();
-      cb(phCats);
-    }, function () { cb(phFallbackCats()); });
-  }
-
-  function resolveStreams(item, cb) {
-    httpGet(HOST + '/view_video.php?viewkey=' + encodeURIComponent(item.key), function (html) {
-      var fv = parseFlashvars(html);
-      if (!fv) { cb('на сторінці немає даних відео'); return; }
-      var s = pickStreams(fv);
-      var collected = s.directMp4.slice();
-      var pending = s.mp4api.length;
-
-      function finish() {
-        var all = collected.concat(s.hls);
-        if (all.length) cb(null, all);
-        else cb('немає доступних потоків');
-      }
-
-      if (!pending) { finish(); return; }
-
-      for (var i = 0; i < s.mp4api.length; i++) {
-        (function (apiItem) {
-          httpGet(apiItem.url, function (json) {
-            try {
-              var arr = JSON.parse(json);
-              if (Object.prototype.toString.call(arr) === '[object Array]') {
-                for (var j = 0; j < arr.length; j++) {
-                  if (arr[j] && arr[j].videoUrl) {
-                    var q = normalizeQuality(arr[j].quality) || apiItem.q;
-                    collected.push({ q: q, url: fixUrl(arr[j].videoUrl), kind: 'mp4' });
-                  }
-                }
-              }
-            } catch (e) {}
-            pending--;
-            if (pending <= 0) finish();
-          }, function () {
-            pending--;
-            if (pending <= 0) finish();
-          });
-        })(s.mp4api[i]);
-      }
-    }, function (err) { cb(err); });
-  }
-
+  // Перевага: mp4 (нормальна перемотка) до 720p; далі HLS.
   function pick(list, kind, maxQ) {
     var best = null;
     for (var i = 0; i < list.length; i++) {
@@ -351,14 +378,10 @@
     for (var i = 0; i < sorted.length; i++) {
       var label = (sorted[i].q ? sorted[i].q + 'p' : 'Auto') + (sorted[i].kind === 'hls' ? ' HLS' : '');
       if (quality[label]) label += ' ' + (i + 1);
-      quality[label] = proxify(sorted[i].url);
+      quality[label] = playUrl(sorted[i].url);
     }
     try {
-      Lampa.Player.play({
-        url: proxify(best.url),
-        title: item.title || MENU_TITLE,
-        quality: quality
-      });
+      Lampa.Player.play({ url: playUrl(best.url), title: item.title || MENU_TITLE, quality: quality });
     } catch (e) {
       noty('Не вдалося запустити плеєр (' + (e && e.message) + ')');
     }
@@ -366,13 +389,23 @@
 
   function playItem(item) {
     noty('Завантаження відео…');
-    resolveStreams(item, function (err, list) {
-      if (err) { noty(MENU_TITLE + ': ' + err); return; }
+    item.src.resolve(item, function (err, list) {
+      if (err) { noty(item.src.title + ': ' + err); return; }
       startPlayer(item, list);
     });
   }
 
-  function PhubComponent() {
+  if (window.__PHUB_TEST_MODE__) {
+    window.__PHUB_TEST__ = {
+      isBlocked: isBlocked, accept: accept, parseDuration: parseDuration,
+      parseFlashvars: parseFlashvars, pickStreams: pickStreams, chooseDefault: chooseDefault,
+      SOURCES: SOURCES, extractJsonFrom: extractJsonFrom
+    };
+  }
+
+  /* ───────────── компонент (екран каталогу) ───────────── */
+
+  function PhubComponent(object) {
     var self = this;
     var scroll = new Lampa.Scroll({ mask: true, over: true, step: 250 });
     var html = $('<div class="phub"></div>');
@@ -386,11 +419,15 @@
     var query = '';
     var cat = null;
     var active = false;
-    var sort = SORTS[0].value;
+    var srcId = 'ph';
+    var sort = SOURCES[srcId].sorts[0].value;
+
+    function src() { return SOURCES[srcId]; }
 
     function sortTitle() {
-      for (var i = 0; i < SORTS.length; i++) if (SORTS[i].value === sort) return SORTS[i].title;
-      return SORTS[0].title;
+      var list = src().sorts;
+      for (var i = 0; i < list.length; i++) if (list[i].value === sort) return list[i].title;
+      return list[0].title;
     }
 
     function button(text, fn) {
@@ -399,13 +436,14 @@
       return b;
     }
 
+    // Lampa задає висоту прокручуваного блоку через клас layer--wheight (scroll.minus()).
     function fixLayer() {
-      try { Lampa.Layer.update(html); } catch (e) {}
+      try { Lampa.Layer.update(html); } catch (e) { }
     }
 
     function refocus() {
       if (!active) return;
-      try { Lampa.Controller.toggle('content'); } catch (e) {}
+      try { Lampa.Controller.toggle('content'); } catch (e) { }
     }
 
     function message(text) {
@@ -424,7 +462,7 @@
 
       head.append(button('Категорії: ' + (cat ? cat.title : 'усі'), function () {
         noty('Завантаження категорій…');
-        loadCategories(function (cats) {
+        loadCategories(src(), function (cats) {
           var items = [{ title: 'Усі категорії', value: '', selected: !cat }];
           for (var i = 0; i < cats.length; i++) {
             items.push({
@@ -448,8 +486,9 @@
 
       head.append(button(query ? 'Результати: ' + query : 'Сортування: ' + sortTitle(), function () {
         var items = [];
-        for (var i = 0; i < SORTS.length; i++) {
-          items.push({ title: SORTS[i].title, value: SORTS[i].value, selected: SORTS[i].value === sort });
+        var list = src().sorts;
+        for (var i = 0; i < list.length; i++) {
+          items.push({ title: list[i].title, value: list[i].value, selected: list[i].value === sort });
         }
         Lampa.Select.show({
           title: 'Сортування',
@@ -489,19 +528,23 @@
       if (loading || ended) return;
       loading = true;
       page++;
-      var url = listUrl({ sort: sort, query: query, cat: cat, page: page });
+      var s = src();
+      var url = s.listUrl({ sort: sort, query: query, cat: cat, page: page });
       httpGet(url, function (text) {
         loading = false;
+        if (s !== src()) return;   // за цей час змінили джерело
         var list = [];
-        try { list = parseList(text); } catch (e) {}
+        try { list = s.parseList(text); } catch (e) { }
         if (!list.length && list.rawCount > 0 && page < 60) {
+          // усі відео сторінки відфільтровано — одразу беремо наступну
           loadMore(first);
           return;
         }
         if (!list.length) {
           ended = true;
-          if (first) message('Нічого не знайдено.');
+          if (first) message('Нічого не знайдено (або сайт повернув сторінку в іншому форматі).');
         } else {
+          for (var i = 0; i < list.length; i++) list[i].src = s;
           addCards(list);
         }
         if (first) {
@@ -512,14 +555,15 @@
         fixLayer();
       }, function (err) {
         loading = false;
+        if (s !== src()) return;
         page--;
         if (first) {
-          message(MENU_TITLE + ': не вдалося завантажити список (' + err + ').');
+          message(s.title + ': не вдалося завантажити список (' + err + ').');
           self.activity.loader(false);
           self.activity.toggle();
           refocus();
         } else {
-          noty(MENU_TITLE + ': не вдалося підвантажити (' + err + ')');
+          noty(s.title + ': не вдалося підвантажити (' + err + ')');
         }
       });
     }
@@ -543,6 +587,7 @@
       scroll.append(grid);
       if (typeof scroll.minus === 'function') scroll.minus();
       else html.addClass('phub--fixed');
+      // дотягнули до кінця (колесо, дотик, пульт) — вантажимо наступну сторінку
       scroll.onEnd = function () { loadMore(false); };
       html.append(scroll.render());
       fixLayer();
@@ -582,10 +627,12 @@
 
     this.destroy = function () {
       active = false;
-      try { scroll.destroy(); } catch (e) {}
+      try { scroll.destroy(); } catch (e) { }
       html.remove();
     };
   }
+
+  /* ───────────── стилі, меню ───────────── */
 
   function injectStyle() {
     if (document.getElementById('phub-style')) return;
